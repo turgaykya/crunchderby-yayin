@@ -20,7 +20,8 @@ async function token() {
   if (accessToken && Date.now() < expiresAt - 60000) return accessToken;
   throw new DriveError(401, 'Oturum süresi doldu');
 }
-const drive = createDrive({ fetch: (...a) => (T ? T.fetch(...a) : fetch(...a)), token });
+// Small PATCH writes use keepalive so a save survives the app going to the background.
+const drive = createDrive({ fetch: (u, i = {}) => { if (i.method === 'PATCH') i = { ...i, keepalive: true }; return T ? T.fetch(u, i) : fetch(u, i); }, token });
 
 function initGis() {
   if (T) return;
@@ -33,7 +34,7 @@ function initGis() {
       accessToken = r.access_token; expiresAt = Date.now() + (Number(r.expires_in) || 3600) * 1000;
       try { localStorage.setItem('cdy-signed', '1'); } catch { /* optional */ }
       loginEl.hidden = true;
-      if (current) { st.textContent = 'Giriş yenilendi.'; renderDetail(); } else load();
+      if (current) { st.textContent = 'Giriş yenilendi.'; renderDetail(); fetchVideo(current.ep); saveIfDirty(); } else load();
     },
   });
   $('signin').disabled = false;
@@ -112,12 +113,20 @@ $('t-yayin').addEventListener('click', () => setTab('yayin'));
 
 // ---------- detail ----------
 function openEp(ep) {
-  current = { ep, title: ep.meta.title, description: ep.meta.description, dirty: false };
+  // ver counts edits, saved is the last ver written to Drive; saves run one after another.
+  current = { ep, title: ep.meta.title, description: ep.meta.description, ver: 0, saved: 0, saving: Promise.resolve(true) };
   listEl.hidden = true; tabsEl.hidden = true; detailEl.hidden = false;
   st.textContent = '';
   renderDetail();
   window.scrollTo(0, 0);
-  if (!blobs.has(ep.id)) guard(async () => {
+  fetchVideo(ep);
+}
+
+const loading = new Set();
+function fetchVideo(ep) {
+  if (blobs.has(ep.id) || loading.has(ep.id)) return;
+  loading.add(ep.id);
+  guard(async () => {
     const b = await drive.download(ep.id);
     blobs.set(ep.id, b);
     if (current && current.ep.id === ep.id) {
@@ -126,16 +135,30 @@ function openEp(ep) {
       const n = id && document.getElementById(id);
       if (n) { n.focus(); try { n.setSelectionRange(s, e); } catch { /* not a text field */ } }
     }
-  }, 'video');
+  }, 'video').finally(() => {
+    loading.delete(ep.id);
+    if (current && current.ep.id === ep.id && !blobs.has(ep.id)) {
+      const v = detailEl.querySelector('.vload');
+      if (v) v.replaceChildren('Video indirilemedi. ', el('button', { type: 'button', class: 'ghost', textContent: 'Tekrar dene', onclick: () => fetchVideo(ep) }));
+    }
+  });
 }
 
-async function saveIfDirty() {
-  if (!current || !current.dirty) return true;
-  const c = current;
-  const meta = { ...c.ep.meta, title: c.title, description: c.description, tags: tagsOf(c.description) };
-  const ok = await guard(() => drive.saveMeta(c.ep.id, meta), 'kaydet');
-  if (ok === undefined) return false;
-  c.ep.meta = meta; c.dirty = false; return true;
+const isDirty = c => !!c && c.ver !== c.saved;
+function saveIfDirty() {
+  const c = current; if (!c) return Promise.resolve(true);
+  c.saving = c.saving.then(async () => {
+    // Keep saving until nothing typed during a save is left unsaved.
+    while (isDirty(c)) {
+      const v = c.ver;
+      const meta = { ...c.ep.meta, title: c.title, description: c.description, tags: tagsOf(c.description) };
+      const ok = await guard(() => drive.saveMeta(c.ep.id, meta), 'kaydet');
+      if (ok === undefined) return false;
+      c.ep.meta = meta; c.saved = v;
+    }
+    return true;
+  }, () => false);
+  return c.saving;
 }
 
 function renderDetail() {
@@ -143,12 +166,12 @@ function renderDetail() {
   const blob = blobs.get(c.ep.id);
   const msg = el('p', { class: 'msg' });
   detailEl._msg = msg;
-  const back = el('button', { type: 'button', class: 'ghost back', textContent: '← Liste', onclick: async () => { await saveIfDirty(); load(); } });
+  const back = el('button', { type: 'button', class: 'ghost back', textContent: '← Liste', onclick: async () => { if (await saveIfDirty()) load(); } });
   let video;
   if (blob) { video = el('video', { controls: true, playsInline: true, loop: true }); video.src = URL.createObjectURL(blob); }
   else video = el('div', { class: 'vload', textContent: 'Video indiriliyor…' });
-  const title = el('input', { id: 'f-title', maxLength: 100, value: c.title, oninput: e => { c.title = e.target.value; c.dirty = true; }, onblur: saveIfDirty });
-  const desc = el('textarea', { id: 'f-desc', value: c.description, oninput: e => { c.description = e.target.value; c.dirty = true; }, onblur: saveIfDirty });
+  const title = el('input', { id: 'f-title', maxLength: 100, value: c.title, oninput: e => { c.title = e.target.value; c.ver++; }, onblur: () => saveIfDirty() });
+  const desc = el('textarea', { id: 'f-desc', value: c.description, oninput: e => { c.description = e.target.value; c.ver++; }, onblur: () => saveIfDirty() });
   const inYayin = tab === 'yayin';
 
   detailEl.replaceChildren(back, video,
@@ -195,22 +218,27 @@ async function shareTo(key, blob, after, msg) {
   await copy;
   if (shared) {
     msg.textContent = (copied ? 'Metin panoda. ' : '') + p.hint + ' Paylaştıktan sonra "' + p.loc + ' paylaşıldı" butonuna bas.';
-    msg.className = 'msg ok'; after.hidden = true;
+    msg.className = 'msg ok';
+    after.replaceChildren(el('div', { class: 'row' }, copyBtn(text, copied)));
+    after.hidden = false;
   } else {
     const url = URL.createObjectURL(file);
     after.replaceChildren(
       el('p', { class: 'msg', textContent: 'Bu tarayıcı doğrudan paylaşamıyor. Videoyu indir, ' + p.name + ' uygulamasında galeriden seç.' }),
       el('div', { class: 'row' },
         el('a', { class: 'btn ghost', href: url, download: file.name, textContent: 'Videoyu indir' }),
-        el('button', { type: 'button', class: 'ghost', textContent: copied ? 'Metin kopyalandı ✓' : 'Metni kopyala', onclick: async e => { try { await navigator.clipboard.writeText(text); e.target.textContent = 'Metin kopyalandı ✓'; } catch { e.target.textContent = 'Kopyalanamadı'; } } })));
+        copyBtn(text, copied)));
     after.hidden = false;
   }
   saveIfDirty();
 }
 
+const copyBtn = (text, copied) => el('button', { type: 'button', class: 'ghost', textContent: copied ? 'Metin kopyalandı ✓ (tekrar)' : 'Metni kopyala',
+  onclick: async e => { try { await navigator.clipboard.writeText(text); e.target.textContent = 'Metin kopyalandı ✓'; } catch { e.target.textContent = 'Kopyalanamadı'; } } });
+
 async function setDone(key, on) {
   const c = current; if (!c) return;
-  await saveIfDirty();
+  if (!(await saveIfDirty())) return;
   const ok = await guard(() => drive.setProp(c.ep.id, key, on ? '1' : null), 'işaret');
   if (ok === undefined) return;
   if (on) c.ep.props[key] = '1'; else delete c.ep.props[key];
@@ -227,7 +255,9 @@ async function undoPublish() {
   if (ok) { setTab('onay'); }
 }
 
-window.addEventListener('pagehide', () => { if (current && current.dirty) saveIfDirty(); });
+const flush = () => { if (isDirty(current)) saveIfDirty(); };
+window.addEventListener('pagehide', flush);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flush(); });
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 
 if (T) load(); else initGis();
