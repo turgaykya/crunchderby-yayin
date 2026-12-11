@@ -42,10 +42,15 @@ const server = http.createServer(async (req, res) => {
     const j = await r.json();
     if (!j.refresh_token) throw new Error(JSON.stringify(j));
     res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Tamam. Bu sekmeyi kapatıp terminale dön.');
-    console.log('\nAşağıdaki üç satırı Claude bulut ortamının ortam değişkenlerine yapıştır. Sohbete ya da başka bir yere yapıştırma:\n');
-    console.log('GDRIVE_CLIENT_ID=' + clientId);
-    console.log('GDRIVE_CLIENT_SECRET=' + clientSecret);
-    console.log('GDRIVE_REFRESH_TOKEN=' + j.refresh_token + '\n');
+    const lines = 'GDRIVE_CLIENT_ID=' + clientId + '\nGDRIVE_CLIENT_SECRET=' + clientSecret + '\nGDRIVE_REFRESH_TOKEN=' + j.refresh_token + '\n';
+    let copied = false;
+    if (process.platform === 'win32') {
+      const { spawnSync } = await import('node:child_process');
+      copied = spawnSync('clip', { input: lines }).status === 0;
+    }
+    console.log(copied
+      ? '\nÜç satır panoya kopyalandı. Claude bulut ortamının "Environment variables" kutusuna Ctrl+V ile yapıştır ve kaydet. Sohbete yapıştırma.\n'
+      : '\nAşağıdaki üç satırı Claude bulut ortamının ortam değişkenlerine yapıştır. Sohbete ya da başka bir yere yapıştırma:\n\n' + lines);
   } catch (e) {
     res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Hata, terminale bak.');
     console.error('Token alınamadı: ' + e.message); process.exitCode = 1;
