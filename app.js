@@ -83,8 +83,10 @@ async function load() {
 // Published episodes are not needed for long: move stale ones to Drive trash (recoverable for 30 days).
 let cleaned = false;
 async function cleanup(f) {
-  const old = (await drive.list(f.yayin, { limit: 50 })).filter(ep => isStale(ep.props, ep.createdTime));
-  for (const ep of old) await drive.trash(ep.id);
+  try {
+    const old = (await drive.list(f.yayin, { limit: 50 })).filter(ep => isStale(ep.props, ep.createdTime));
+    for (const ep of old) await drive.trash(ep.id);
+  } catch { /* cleanup is best effort; never block the list */ }
 }
 
 // ---------- ui helpers ----------
