@@ -1,15 +1,24 @@
 #!/usr/bin/env node
 // One-time: get a Drive refresh token for the cloud uploader.
-// Usage: node tools/get-token.mjs <DESKTOP_CLIENT_ID> <DESKTOP_CLIENT_SECRET>
+// Usage: node tools/get-token.mjs <DESKTOP_CLIENT_ID> [DESKTOP_CLIENT_SECRET]
+// Without the secret argument it asks for it, so it never lands in shell history.
 // Opens a Google sign-in link; after you allow, prints GDRIVE_REFRESH_TOKEN.
 import http from 'node:http';
 import { randomBytes, createHash } from 'node:crypto';
 import { exec } from 'node:child_process';
+import { createInterface } from 'node:readline/promises';
 
-const [clientId, clientSecret] = process.argv.slice(2);
-if (!clientId || !clientSecret) {
+const [clientId, secretArg] = process.argv.slice(2);
+if (!clientId) {
   console.error('Kullanım: node tools/get-token.mjs <CLIENT_ID> <CLIENT_SECRET>');
   process.exit(2);
+}
+let clientSecret = secretArg;
+if (!clientSecret) {
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  clientSecret = (await rl.question('Desktop istemcisinin Client secret değerini yapıştır ve Enter tuşuna bas: ')).trim();
+  rl.close();
+  if (!clientSecret) { console.error('Secret girilmedi.'); process.exit(2); }
 }
 const b64 = b => b.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const verifier = b64(randomBytes(32));
@@ -33,8 +42,10 @@ const server = http.createServer(async (req, res) => {
     const j = await r.json();
     if (!j.refresh_token) throw new Error(JSON.stringify(j));
     res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Tamam. Bu sekmeyi kapatıp terminale dön.');
-    console.log('\nGDRIVE_REFRESH_TOKEN=' + j.refresh_token + '\n');
-    console.log('Bu değeri Claude bulut ortamının gizli değişkenlerine gir. Kimseyle paylaşma.');
+    console.log('\nAşağıdaki üç satırı Claude bulut ortamının ortam değişkenlerine yapıştır. Sohbete ya da başka bir yere yapıştırma:\n');
+    console.log('GDRIVE_CLIENT_ID=' + clientId);
+    console.log('GDRIVE_CLIENT_SECRET=' + clientSecret);
+    console.log('GDRIVE_REFRESH_TOKEN=' + j.refresh_token + '\n');
   } catch (e) {
     res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Hata, terminale bak.');
     console.error('Token alınamadı: ' + e.message); process.exitCode = 1;
