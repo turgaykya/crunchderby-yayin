@@ -1,6 +1,6 @@
 import { CLIENT_ID, SCOPE } from './config.js';
 import { createDrive, DriveError } from './src/drive.js';
-import { youtubeText, tiktokText, isDone, tagsOf } from './src/lib.js';
+import { youtubeText, tiktokText, isDone, isStale, tagsOf } from './src/lib.js';
 
 const $ = id => document.getElementById(id);
 const st = $('st'), listEl = $('list'), detailEl = $('detail'), loginEl = $('login'), tabsEl = $('tabs');
@@ -73,10 +73,18 @@ async function load() {
   st.textContent = 'Yükleniyor…';
   await guard(async () => {
     const f = await ensureFolders();
+    if (!cleaned) { cleaned = true; await cleanup(f); }
     episodes = tab === 'onay' ? await drive.list(f.onay) : await drive.list(f.yayin, { limit: 20 });
     tabsEl.hidden = false; listEl.hidden = false; detailEl.hidden = true; current = null;
     renderList();
   }, 'liste');
+}
+
+// Published episodes are not needed for long: move stale ones to Drive trash (recoverable for 30 days).
+let cleaned = false;
+async function cleanup(f) {
+  const old = (await drive.list(f.yayin, { limit: 50 })).filter(ep => isStale(ep.props, ep.createdTime));
+  for (const ep of old) await drive.trash(ep.id);
 }
 
 // ---------- ui helpers ----------
@@ -98,7 +106,7 @@ function renderList() {
   st.textContent = tab === 'onay' ? (n ? n + ' bölüm onay bekliyor' : 'Onay bekleyen bölüm yok.') : 'Son yayınlananlar';
   listEl.replaceChildren(...(n ? episodes.map(ep => el('button', { type: 'button', class: 'item', onclick: () => openEp(ep) },
     el('span', {}, el('b', { textContent: ep.meta.title }), el('small', { textContent: fmt(ep.createdTime) })),
-    el('span', { class: 'badges' }, badge(ep.props.yt === '1', 'YT'), badge(ep.props.tiktok === '1', 'TT'))))
+    el('span', { class: 'badges' }, ...ep.meta.platforms.map(k => badge(ep.props[k] === '1', k === 'yt' ? 'YT' : 'TT')))))
     : [el('p', { class: 'empty', textContent: tab === 'onay' ? 'Yeni bölüm üretilince burada görünür.' : 'Henüz yok.' })]));
 }
 
@@ -177,7 +185,7 @@ function renderDetail() {
   detailEl.replaceChildren(back, video,
     el('label', { htmlFor: 'f-title', textContent: 'Başlık' }), title,
     el('label', { htmlFor: 'f-desc', textContent: 'Açıklama ve hashtagler' }), desc,
-    platBox('yt', blob, msg), platBox('tiktok', blob, msg),
+    ...c.ep.meta.platforms.map(k => platBox(k, blob, msg)),
     ...(inYayin ? [el('p', { class: 'row' }, el('button', { type: 'button', class: 'ghost', textContent: 'Onay bekleyenlere geri al', onclick: () => undoPublish() }))] : []),
     msg);
 }
@@ -242,16 +250,16 @@ async function setDone(key, on) {
   const ok = await guard(() => drive.setProp(c.ep.id, key, on ? '1' : null), 'işaret');
   if (ok === undefined) return;
   if (on) c.ep.props[key] = '1'; else delete c.ep.props[key];
-  if (on && tab === 'onay' && isDone(c.ep.props)) {
-    const moved = await guard(async () => { const f = await ensureFolders(); await drive.move(c.ep.id, f.onay, f.yayin); return true; }, 'taşı');
-    if (moved) { st.textContent = 'İki platformda da paylaşıldı; "Yayınlananlar"a taşındı.'; blobs.delete(c.ep.id); current = null; load(); return; }
+  if (on && tab === 'onay' && isDone(c.ep.props, c.ep.meta.platforms)) {
+    const moved = await guard(async () => { const f = await ensureFolders(); await drive.setProp(c.ep.id, 'done', new Date().toISOString()); await drive.move(c.ep.id, f.onay, f.yayin); return true; }, 'taşı');
+    if (moved) { st.textContent = 'Paylaşıldı; "Yayınlananlar"a taşındı. 3 gün sonra Drive çöp kutusuna gider.'; blobs.delete(c.ep.id); current = null; load(); return; }
   }
   renderDetail();
 }
 
 async function undoPublish() {
   const c = current; if (!c) return;
-  const ok = await guard(async () => { const f = await ensureFolders(); await drive.move(c.ep.id, f.yayin, f.onay); return true; }, 'geri al');
+  const ok = await guard(async () => { const f = await ensureFolders(); await drive.setProp(c.ep.id, 'done', null); await drive.move(c.ep.id, f.yayin, f.onay); return true; }, 'geri al');
   if (ok) { setTab('onay'); }
 }
 

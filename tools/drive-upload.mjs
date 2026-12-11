@@ -2,12 +2,13 @@
 // Upload a finished episode to Google Drive: CrunchDerby/Onay.
 // Usage: node tools/drive-upload.mjs <video.mp4> <meta.json>
 // Env:   GDRIVE_CLIENT_ID, GDRIVE_CLIENT_SECRET, GDRIVE_REFRESH_TOKEN
-// meta.json: {"title": "...", "description": "... #hashtags"}
+// meta.json: {"title": "...", "description": "... #hashtags", "platforms": ["yt"|"tiktok"]}
+// Use a unique file name per episode: an existing name is skipped (exit 0).
 import { readFileSync } from 'node:fs';
 import { basename } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createDrive } from '../src/drive.js';
-import { tagsOf } from '../src/lib.js';
+import { tagsOf, normPlatforms } from '../src/lib.js';
 
 export async function main(argv, env, fetchFn = fetch, out = console) {
   const [video, metaPath] = argv;
@@ -22,6 +23,7 @@ export async function main(argv, env, fetchFn = fetch, out = console) {
       description,
       tags: Array.isArray(raw.tags) ? raw.tags.map(String) : tagsOf(description),
       created: new Date().toISOString(),
+      platforms: normPlatforms(raw.platforms),
     };
     const tr = await fetchFn('https://oauth2.googleapis.com/token', {
       method: 'POST',

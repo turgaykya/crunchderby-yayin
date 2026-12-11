@@ -9,7 +9,7 @@ const json = (o, s = 200, h = {}) => new Response(JSON.stringify(o), { status: s
 const env = { GDRIVE_CLIENT_ID: 'c', GDRIVE_CLIENT_SECRET: 's', GDRIVE_REFRESH_TOKEN: 'r' };
 const dir = mkdtempSync(join(tmpdir(), 'cdy-'));
 const mp4 = join(dir, 'kivi_01.mp4'); writeFileSync(mp4, Buffer.from([0, 0, 0, 24]));
-const meta = join(dir, 'meta.json'); writeFileSync(meta, JSON.stringify({ title: 'Kivi', description: 'D #asmr' }));
+const meta = join(dir, 'meta.json'); writeFileSync(meta, JSON.stringify({ title: 'Kivi', description: 'D #asmr', platforms: ['yt'] }));
 const quiet = { log() {}, error() {} };
 
 function fake(existing) {
@@ -42,7 +42,7 @@ test('uploads new file and exits 0', async () => {
   assert.ok(tokenCall.body.toString().includes('grant_type=refresh_token'));
   const init = f.calls.find(c => c.url.includes('uploadType=resumable'));
   const m = JSON.parse(JSON.parse(init.body).description);
-  assert.equal(m.title, 'Kivi'); assert.deepEqual(m.tags, ['asmr']); assert.ok(m.created);
+  assert.equal(m.title, 'Kivi'); assert.deepEqual(m.tags, ['asmr']); assert.ok(m.created); assert.deepEqual(m.platforms, ['yt']);
 });
 test('skips existing name', async () => {
   const f = fake(true);

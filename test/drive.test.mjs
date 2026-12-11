@@ -91,6 +91,8 @@ test('setProp, saveMeta and move send PATCH', async () => {
   assert.equal(JSON.parse(JSON.parse(f.calls[2].body).description).title, 'T');
   await d.move('x', 'A', 'B');
   assert.ok(f.calls[3].url.includes('addParents=B') && f.calls[3].url.includes('removeParents=A'));
+  await d.trash('x');
+  assert.deepEqual(JSON.parse(f.calls[4].body), { trashed: true });
 });
 
 test('401 becomes DriveError with status', async () => {

@@ -60,6 +60,7 @@ export function createDrive({ fetch, token }) {
 
     saveMeta: (id, meta) => patch(id, { description: metaToDescription(meta) }),
     setProp: (id, key, val) => patch(id, { appProperties: { [key]: val } }),
+    trash: id => patch(id, { trashed: true }),
     move: (id, fromId, toId) => patch(id, {}, '&addParents=' + encodeURIComponent(toId) + '&removeParents=' + encodeURIComponent(fromId)),
 
     async exists(name, folderIds) {

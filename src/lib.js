@@ -1,6 +1,13 @@
 // Pure helpers shared by the app and the uploader.
 
 const SUFFIX = ' #Shorts';
+export const PLATFORMS = ['yt', 'tiktok'];
+const KEEP_DAYS = 3; // published episodes go to Drive trash after this
+
+export function normPlatforms(x) {
+  const p = Array.isArray(x) ? PLATFORMS.filter(k => x.includes(k)) : [];
+  return p.length ? p : [...PLATFORMS];
+}
 
 export function shortsTitle(t) {
   const c = Array.from(String(t || '').replace(/\s*#shorts\b/gi, '').trim());
@@ -23,13 +30,23 @@ export function parseMeta(desc, fileName) {
     description,
     tags: Array.isArray(m.tags) ? m.tags.map(String) : tagsOf(description),
     created: typeof m.created === 'string' ? m.created : '',
+    platforms: normPlatforms(m.platforms),
   };
 }
 
 export const metaToDescription = m => JSON.stringify({
   title: m.title || '', description: m.description || '', tags: m.tags || [], created: m.created || '',
+  platforms: normPlatforms(m.platforms),
 });
 
 export const youtubeText = m => shortsTitle(m.title) + (m.description ? '\n\n' + m.description : '');
 export const tiktokText = m => m.description || m.title || '';
-export const isDone = p => !!p && p.yt === '1' && p.tiktok === '1';
+export const isDone = (p, platforms = PLATFORMS) => !!p && normPlatforms(platforms).every(k => p[k] === '1');
+
+// A published episode is stale KEEP_DAYS after it was marked done (or a week after upload if no date).
+export function isStale(props, createdTime, now = Date.now()) {
+  const done = Date.parse((props && props.done) || '');
+  if (!isNaN(done)) return now - done > KEEP_DAYS * 864e5;
+  const c = Date.parse(createdTime || '');
+  return !isNaN(c) && now - c > 7 * 864e5;
+}
