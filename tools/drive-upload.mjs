@@ -3,12 +3,13 @@
 // Usage: node tools/drive-upload.mjs <video.mp4> <meta.json>
 // Env:   GDRIVE_CLIENT_ID, GDRIVE_CLIENT_SECRET, GDRIVE_REFRESH_TOKEN
 // meta.json: {"title": "...", "description": "... #hashtags", "platforms": ["yt"|"tiktok"]}
-// Use a unique file name per episode: an existing name is skipped (exit 0).
+// Use a unique file name per episode: a name already in Onay, Yayinlandi or Iptal is skipped (exit 0).
+// After an upload, older versions of the same episode (x.mp4 when x-v2.mp4 arrives) move from Onay to Iptal.
 import { readFileSync } from 'node:fs';
 import { basename } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createDrive } from '../src/drive.js';
-import { tagsOf, normPlatforms } from '../src/lib.js';
+import { tagsOf, normPlatforms, supersededNames } from '../src/lib.js';
 
 export async function main(argv, env, fetchFn = fetch, out = console) {
   const [video, metaPath] = argv;
@@ -36,10 +37,13 @@ export async function main(argv, env, fetchFn = fetch, out = console) {
     const root = await drive.folder('CrunchDerby');
     const onay = await drive.folder('Onay', root);
     const yayin = await drive.folder('Yayinlandi', root);
+    const iptal = await drive.folder('Iptal', root);
     const name = basename(video);
-    if (await drive.exists(name, [onay, yayin])) { out.log('Zaten var, yüklenmedi: ' + name); return 0; }
+    if (await drive.exists(name, [onay, yayin, iptal])) { out.log('Zaten var, yüklenmedi: ' + name); return 0; }
     const id = await drive.upload(new Uint8Array(readFileSync(video)), name, meta, onay);
     out.log('Yüklendi: ' + name + ' (' + id + ')');
+    const files = await drive.list(onay), old = new Set(supersededNames(files.map(f => f.name)));
+    for (const f of files) if (old.has(f.name)) { await drive.move(f.id, onay, iptal); out.log('İptal klasörüne taşındı: ' + f.name); }
     return 0;
   } catch (e) {
     out.error('Hata: ' + (e && e.message || e));

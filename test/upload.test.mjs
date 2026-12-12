@@ -53,3 +53,24 @@ test('token failure exits 1', async () => {
   const f = async () => json({ error: 'invalid_grant' }, 400);
   assert.equal(await main([mp4, meta], env, f, quiet), 1);
 });
+
+test('after uploading x-v2.mp4 the older x.mp4 moves from Onay to Iptal', async () => {
+  const v2 = join(dir, 'x-v2.mp4'); writeFileSync(v2, Buffer.from([0, 0, 0, 24]));
+  const calls = [];
+  const f = async (url, init = {}) => {
+    url = String(url); calls.push({ url, method: init.method || 'GET' });
+    if (url.startsWith('https://oauth2.googleapis.com/token')) return json({ access_token: 'AT' });
+    if (url.includes('uploadType=resumable')) return new Response('', { status: 200, headers: { Location: 'https://up/s' } });
+    if (url === 'https://up/s') return json({ id: 'V2' });
+    if (init.method === 'PATCH') return json({ id: 'x' });
+    const qd = decodeURIComponent(url);
+    for (const n of ['CrunchDerby', 'Onay', 'Yayinlandi', 'Iptal']) if (qd.includes(`name = '${n}'`)) return json({ files: [{ id: n.toUpperCase() }] });
+    if (qd.includes("name = 'x-v2.mp4'")) return json({ files: [] });
+    if (qd.includes("'ONAY' in parents")) return json({ files: [{ id: 'V1', name: 'x.mp4' }, { id: 'V2', name: 'x-v2.mp4' }, { id: 'Y', name: 'y.mp4' }] });
+    return json({}, 404);
+  };
+  assert.equal(await main([v2, meta], env, f, quiet), 0);
+  const moves = calls.filter(c => c.method === 'PATCH').map(c => decodeURIComponent(c.url));
+  assert.equal(moves.length, 1);
+  assert.ok(moves[0].includes('/files/V1?') && moves[0].includes('addParents=IPTAL') && moves[0].includes('removeParents=ONAY'));
+});
