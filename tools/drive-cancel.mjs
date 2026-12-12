@@ -7,18 +7,9 @@
 // A name that is not in Onay is reported and skipped (exit 0).
 import { pathToFileURL } from 'node:url';
 import { createDrive } from '../src/drive.js';
+import { supersededNames } from '../src/lib.js';
 
-// Older versions among names: "<base>.mp4" is v1, "<base>-vN.mp4" is vN; the highest of each base stays.
-export function supersededNames(names) {
-  const best = new Map();
-  const parsed = names.map(n => {
-    const m = /^(.*?)(?:-v(\d+))?\.mp4$/i.exec(n);
-    const base = m ? m[1] : n, v = m && m[2] ? Number(m[2]) : 1;
-    if (!best.has(base) || best.get(base) < v) best.set(base, v);
-    return { n, base, v };
-  });
-  return parsed.filter(p => p.v < best.get(p.base)).map(p => p.n);
-}
+export { supersededNames };
 
 export async function main(names, env, fetchFn = fetch, out = console) {
   if (!names.length) { out.error('Kullanım: node tools/drive-cancel.mjs <dosya adı> [<dosya adı> ...]'); return 2; }

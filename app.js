@@ -1,6 +1,6 @@
 import { CLIENT_ID, SCOPE } from './config.js';
 import { createDrive, DriveError } from './src/drive.js';
-import { youtubeText, tiktokText, isDone, isStale, tagsOf } from './src/lib.js';
+import { youtubeText, tiktokText, isDone, isStale, tagsOf, supersededNames } from './src/lib.js';
 
 const $ = id => document.getElementById(id);
 const st = $('st'), listEl = $('list'), detailEl = $('detail'), loginEl = $('login'), tabsEl = $('tabs');
@@ -65,7 +65,7 @@ async function guard(fn, where) {
 async function ensureFolders() {
   if (folders) return folders;
   const root = await drive.folder('CrunchDerby');
-  folders = { root, onay: await drive.folder('Onay', root), yayin: await drive.folder('Yayinlandi', root) };
+  folders = { root, onay: await drive.folder('Onay', root), yayin: await drive.folder('Yayinlandi', root), iptal: await drive.folder('Iptal', root) };
   return folders;
 }
 
@@ -80,9 +80,14 @@ async function load() {
   }, 'liste');
 }
 
-// Published episodes are not needed for long: move stale ones to Drive trash (recoverable for 30 days).
+// Older versions (x.mp4 when x-v2.mp4 exists) leave Onay for Iptal, so only shareable videos stay;
+// published episodes are not needed for long: stale ones go to Drive trash (recoverable for 30 days).
 let cleaned = false;
 async function cleanup(f) {
+  try {
+    const onay = await drive.list(f.onay), old = new Set(supersededNames(onay.map(ep => ep.name)));
+    for (const ep of onay) if (old.has(ep.name)) await drive.move(ep.id, f.onay, f.iptal);
+  } catch { /* cleanup is best effort; never block the list */ }
   try {
     const old = (await drive.list(f.yayin, { limit: 50 })).filter(ep => isStale(ep.props, ep.createdTime));
     for (const ep of old) await drive.trash(ep.id);
@@ -188,7 +193,8 @@ function renderDetail() {
     el('label', { htmlFor: 'f-title', textContent: 'Başlık' }), title,
     el('label', { htmlFor: 'f-desc', textContent: 'Açıklama ve hashtagler' }), desc,
     ...c.ep.meta.platforms.map(k => platBox(k, blob, msg)),
-    ...(inYayin ? [el('p', { class: 'row' }, el('button', { type: 'button', class: 'ghost', textContent: 'Onay bekleyenlere geri al', onclick: () => undoPublish() }))] : []),
+    inYayin ? el('p', { class: 'row' }, el('button', { type: 'button', class: 'ghost', textContent: 'Onay bekleyenlere geri al', onclick: () => undoPublish() }))
+      : rejectBox(),
     msg);
 }
 
@@ -257,6 +263,22 @@ async function setDone(key, on) {
     if (moved) { st.textContent = 'Paylaşıldı; "Yayınlananlar"a taşındı. 3 gün sonra Drive çöp kutusuna gider.'; blobs.delete(c.ep.id); current = null; load(); return; }
   }
   renderDetail();
+}
+
+// A rejected video goes to CrunchDerby/Iptal (nothing is deleted), so it cannot be shared by mistake.
+function rejectBox() {
+  const ask = el('div', { class: 'ask', hidden: true },
+    el('p', { textContent: 'Bu video paylaşılmayacak ve İptal klasörüne taşınacak.' }),
+    el('div', { class: 'row' },
+      el('button', { type: 'button', textContent: 'İptal klasörüne taşı', onclick: () => reject() }),
+      el('button', { type: 'button', class: 'ghost', textContent: 'Vazgeç', onclick: () => { ask.hidden = true; } })));
+  return el('div', {}, el('p', { class: 'row' }, el('button', { type: 'button', class: 'ghost', textContent: 'Reddet', onclick: () => { ask.hidden = false; } })), ask);
+}
+
+async function reject() {
+  const c = current; if (!c) return;
+  const ok = await guard(async () => { const f = await ensureFolders(); await drive.move(c.ep.id, f.onay, f.iptal); return true; }, 'reddet');
+  if (ok) { blobs.delete(c.ep.id); current = null; await load(); st.textContent = '"' + c.ep.name + '" İptal klasörüne taşındı.'; }
 }
 
 async function undoPublish() {
