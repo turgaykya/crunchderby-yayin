@@ -12,7 +12,8 @@ export class DriveError extends Error {
 
 const q = s => "'" + String(s).replace(/\\/g, '\\\\').replace(/'/g, "\\'") + "'";
 
-export function createDrive({ fetch, token }) {
+export const supportsManagedFiles = true;
+export function createDrive({ fetch, token, managedOnly = () => false }) {
   async function call(url, init = {}, raw = false) {
     const t = await token();
     const res = await fetch(url, { ...init, headers: { Authorization: 'Bearer ' + t, ...(init.headers || {}) } });
@@ -23,8 +24,21 @@ export function createDrive({ fetch, token }) {
     }
     return raw ? res : res.json();
   }
-  const search = (query, extra = '') =>
-    call(API + '?q=' + encodeURIComponent(query) + '&fields=' + encodeURIComponent(FIELDS) + '&spaces=drive' + extra);
+  async function search(query, extra = '') {
+    const managed = managedOnly();
+    const fields = managed ? FIELDS.replace('files(id,','files(isAppAuthorized,id,') : FIELDS;
+    const params = new URLSearchParams(extra);
+    let result;
+    do {
+      const suffix = params.toString();
+      result = await call(API + '?q=' + encodeURIComponent(managed ? "'me' in owners and " + query : query) +
+        '&fields=' + encodeURIComponent(fields) + '&spaces=drive' + (suffix ? '&' + suffix : ''));
+      if (!managed) break;
+      result.files = (result.files || []).filter(f => f.isAppAuthorized === true);
+      if (result.nextPageToken) params.set('pageToken',result.nextPageToken);
+    } while (!result.files.length && result.nextPageToken);
+    return result;
+  }
   const patch = (id, body, params = '') =>
     call(API + '/' + id + '?fields=id' + params, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 
@@ -87,3 +101,4 @@ export function createDrive({ fetch, token }) {
     },
   };
 }
+
