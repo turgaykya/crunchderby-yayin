@@ -1,4 +1,5 @@
 import { CLIENT_ID, SCOPE } from './config.js';
+import * as driveModule from './src/drive.js';
 import { createDrive, DriveError } from './src/drive.js';
 import { parseMeta, youtubeText, tiktokText, isDone, isStale, tagsOf, supersededNames } from './src/lib.js';
 
@@ -11,6 +12,14 @@ const PLAT = {
   tiktok: { name: 'TikTok', loc: "TikTok'ta", dat: "TikTok'a", text: tiktokText, hint: 'TikTok\'ta açıklama alanına yapıştır.' },
 };
 
+const readScope = 'https://www.googleapis.com/auth/drive.readonly';
+let autoSync = false, syncing = false;
+const pref = el('input',{type:'checkbox',checked:true,style:'width:20px;height:20px;accent-color:var(--red)'});
+loginEl.querySelector('p').textContent='Videolarını incele, açıklamalarını düzenle ve telefonundan paylaş.';
+$('signin').before(el('label',{class:'row',style:'justify-content:center;font-size:16px;color:var(--ink)'},pref,'Onay listesini girişte eşitle'),
+  el('p',{style:'font-size:14px',textContent:'Google bunun için Drive’ın tamamını okuma izni ister. Uygulama yalnızca sana ait CrunchDerby/Onay klasörlerindeki yeni MP4’leri kopyalar. Kaynaklar korunur.'}));
+loginEl.append(el('p',{},el('a',{href:'privacy.html',style:'color:inherit',textContent:'Gizlilik ve izinler'})));
+try {pref.checked=localStorage.getItem('cdy-auto')!=='0';} catch {}
 let accessToken = null, expiresAt = 0, tokenClient = null;
 let folders = null, tab = 'onay', episodes = [], blobs = new Map(), current = null;
 
@@ -21,26 +30,39 @@ async function token() {
   throw new DriveError(401, 'Oturum süresi doldu');
 }
 // Small PATCH writes use keepalive so a save survives the app going to the background.
-const drive = createDrive({ fetch: (u, i = {}) => { if (i.method === 'PATCH') i = { ...i, keepalive: true }; return T ? T.fetch(u, i) : fetch(u, i); }, token });
+const drive = createDrive({ fetch: (u, i = {}) => { if (i.method === 'PATCH') i = { ...i, keepalive: true }; return T ? T.fetch(u, i) : fetch(u, i); }, token, managedOnly:()=>autoSync });
 
 function initGis() {
   if (T) return;
   if (!CLIENT_ID) { st.textContent = 'Kurulum eksik: config.js içinde Google istemci kimliği yok.'; return; }
   if (!window.google || !google.accounts || !google.accounts.oauth2) { setTimeout(initGis, 200); return; }
-  tokenClient = google.accounts.oauth2.initTokenClient({
-    client_id: CLIENT_ID, scope: SCOPE, include_granted_scopes: false,
-    callback: r => {
-      if (r.error) { st.textContent = 'Giriş yapılamadı: ' + r.error; return; }
-      if (r.scope?.split(' ').some(x => /auth\/drive(\.readonly)?$/.test(x))) {
-        st.textContent = 'Normal giriş için yalnızca uygulama dosyaları izni gerekiyor.'; return;
-      }
-      folders = null;
-      accessToken = r.access_token; expiresAt = Date.now() + (Number(r.expires_in) || 3600) * 1000;
-      try { localStorage.setItem('cdy-signed', '1'); } catch { /* optional */ }
-      loginEl.hidden = true;
-      if (current) { st.textContent = 'Giriş yenilendi.'; renderDetail(); fetchVideo(current.ep); saveIfDirty(); } else load();
-    },
-  });
+  tokenClient = () => {
+    if (pref.checked && !driveModule.supportsManagedFiles) {
+      st.textContent='Yeni sürüm için sayfayı yenile.'; return;
+    }
+    $('signin').disabled=true;
+    const fail=()=>{ $('signin').disabled=false; st.textContent='Google girişi tamamlanamadı. Tekrar dene veya eşitlemeyi kapatıp giriş yap.'; };
+    try {
+      google.accounts.oauth2.initTokenClient({
+        client_id: CLIENT_ID, scope: pref.checked ? SCOPE+' '+readScope : SCOPE,
+        include_granted_scopes:false, error_callback:fail,
+        callback: async r=>{
+          $('signin').disabled=false;
+          const scopes=(r.scope||'').split(' ');
+          if(r.error || !r.access_token || !scopes.includes(SCOPE)) return fail();
+          if(scopes.includes(readScope) && !pref.checked) return fail();
+          autoSync=pref.checked && scopes.includes(readScope);
+          folders=null;
+          accessToken=r.access_token; expiresAt=Date.now()+(Number(r.expires_in)||3600)*1000;
+          try { localStorage.setItem('cdy-signed','1'); localStorage.setItem('cdy-auto',autoSync?'1':'0'); } catch {}
+          loginEl.hidden=true;
+          if(current) { st.textContent='Giriş yenilendi.'; renderDetail(); fetchVideo(current.ep); saveIfDirty(); }
+          else if(autoSync) await refreshOnay();
+          else { await load(); if(pref.checked) st.textContent='Okuma izni verilmedi. Sadece uygulama videoları gösteriliyor.'; }
+        }
+      }).requestAccessToken({prompt:''});
+    } catch {fail();}
+  };
   $('signin').disabled = false;
   showLogin();
 }
@@ -53,7 +75,7 @@ function showLogin(reason) {
   st.textContent = reason || (returning ? 'Oturumu yenilemek için dokun.' : 'Giriş yap.');
 }
 $('signin').disabled = true;
-$('signin').addEventListener('click', () => tokenClient && tokenClient.requestAccessToken({ prompt: '' }));
+$('signin').addEventListener('click', () => tokenClient && tokenClient());
 
 async function guard(fn, where) {
   try { return await fn(); }
@@ -158,7 +180,7 @@ async function readLocalVideos(files) {
 function importPanel() {
   const input = el('input',{type:'file',multiple:true,hidden:true});
   const pick = el('button',{type:'button',textContent:'Video ekle',onclick:()=>input.click()});
-  const info = el('p',{textContent:'Telefondan MP4 veya CrunchDerby paketi (.cdy) seç.'});
+  const info = el('p',{textContent:'Telefondan MP4 veya .cdy paketi ekleyebilirsin.'});
   const form = el('div',{});
   const controls = el('section',{},pick,input,info,form);
   listEl.prepend(controls);
@@ -477,8 +499,6 @@ function showLinkedStock() {
 }
 showLinkedStock();
 
-// Use a separate, short-lived read grant. Never use it for ordinary app operations.
-const readScope = 'https://www.googleapis.com/auth/drive.readonly';
 async function syncOnay(readKey, progress) {
   const appKey = await token();
   const api = 'https://www.googleapis.com/drive/v3/';
@@ -488,8 +508,8 @@ async function syncOnay(readKey, progress) {
     return media ? res.blob() : res.json();
   }
   const account = async key => (await get(key,'about?fields=user(permissionId)')).user?.permissionId;
-  const [a,b] = await Promise.all([account(appKey),account(readKey)]);
-  if (!a || a !== b) throw Error('İki girişte de aynı Google hesabını seç.');
+  const a=await account(appKey);
+  if (!a || appKey!==readKey) throw Error('Google oturumunu yenile.');
   const f = await ensureFolders();
   const folder = 'application/vnd.google-apps.folder';
   async function search(query,fields) {
@@ -542,40 +562,34 @@ async function syncOnay(readKey, progress) {
   return added+' video aktarıldı. '+skipped+' mevcut video atlandı.';
 }
 
-function syncPanel() {
-  const msg=el('p',{class:'msg',role:'status',style:'margin:8px 0 16px'});
-  const button=el('button',{textContent:'Drive’dan eşitle',type:'button'});
-  const box=el('section',{},button,el('p',{class:'msg',textContent:
-    'Google tüm Drive için okuma izni ister. Yalnızca sana ait CrunchDerby/Onay klasörlerindeki yeni MP4’ler uygulamaya kopyalanır. Kaynak dosyalar korunur.'}),msg);
-  button.onclick=()=>{
-    if(importing) return;
-    if(!window.google?.accounts?.oauth2){msg.textContent='Google bağlantısı hazır değil.';return;}
-    importing=true;
-    const buttons=[...listEl.querySelectorAll('button:not(:disabled)'),$('t-onay'),$('t-yayin')];
-    buttons.forEach(b=>b.disabled=true);
-    function finish(text) {
-      importing=false;
-      buttons.forEach(b=>b.disabled=false);
-      if(msg.isConnected) msg.textContent=text;
-      else st.textContent=text;
-    }
-    msg.textContent='Aynı Google hesabını seç ve okuma iznini onayla.';
+
+async function refreshOnay() {
+  if(syncing || importing || current) return;
+  syncing=true;
+  listEl.inert=true; tabsEl.inert=true;
+  let message='';
+  st.textContent='Drive kontrol ediliyor…';
+  try {
+    message=await syncOnay(await token(),text=>{st.textContent=text;});
+  } catch(err) {
+    message='Eşitleme tamamlanamadı. '+err.message;
+  } finally {
     try {
-      google.accounts.oauth2.initTokenClient({
-        client_id:CLIENT_ID,scope:readScope,include_granted_scopes:false,
-        error_callback:()=>finish('Google penceresi kapandı veya engellendi. Tarayıcıda yeniden dene.'),
-        callback:async r=>{
-          if(r.error || !r.access_token || !r.scope?.split(' ').includes(readScope)) {
-            finish('Drive okuma izni verilmedi. Video ekle seçeneğini kullanabilirsin.');return;
-          }
-          try {
-            const result=await syncOnay(r.access_token,text=>{msg.textContent=text;});
-            await load();
-            finish(result);
-          } catch(err) { finish('Eşitleme durdu. '+err.message); }
-        }
-      }).requestAccessToken({prompt:''});
-    } catch {finish('Google izni başlatılamadı. Tarayıcıdan yeniden dene.');}
-  };
-  return box;
+      await load();
+      const status=$('syncStatus');
+      if(status) status.textContent=message;
+    } finally { syncing=false; listEl.inert=false; tabsEl.inert=false; }
+  }
+}
+function syncPanel() {
+  const count=k=>episodes.filter(ep=>ep.meta.platforms.includes(k)).length;
+  const refresh=el('button',{class:'ghost',type:'button',textContent:autoSync?'Yenile':'Eşitlemeyi aç',onclick:()=>{
+    if(autoSync) refreshOnay();
+    else {pref.checked=true;showLogin('Otomatik eşitleme için Google izni gerekiyor.');}
+  }});
+  return el('section',{class:'plat',style:'margin:0 0 16px;padding:16px'},
+    el('div',{class:'row',style:'justify-content:space-between'},
+      el('strong',{textContent:autoSync?'Drive bağlı':'Uygulama videoları'}),refresh),
+    el('div',{class:'row'},badge(false,'YouTube · '+count('yt')),badge(false,'TikTok · '+count('tiktok'))),
+    el('p',{id:'syncStatus',role:'status',class:'msg',textContent:autoSync?'Girişte otomatik eşitleme açık.':'Otomatik eşitleme kapalı.'}));
 }
