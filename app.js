@@ -1,6 +1,6 @@
 import { CLIENT_ID, SCOPE } from './config.js';
 import { createDrive, DriveError } from './src/drive.js';
-import { youtubeText, tiktokText, isDone, isStale, tagsOf, supersededNames } from './src/lib.js';
+import { parseMeta, youtubeText, tiktokText, isDone, isStale, tagsOf, supersededNames } from './src/lib.js';
 
 const $ = id => document.getElementById(id);
 const st = $('st'), listEl = $('list'), detailEl = $('detail'), loginEl = $('login'), tabsEl = $('tabs');
@@ -28,9 +28,13 @@ function initGis() {
   if (!CLIENT_ID) { st.textContent = 'Kurulum eksik: config.js içinde Google istemci kimliği yok.'; return; }
   if (!window.google || !google.accounts || !google.accounts.oauth2) { setTimeout(initGis, 200); return; }
   tokenClient = google.accounts.oauth2.initTokenClient({
-    client_id: CLIENT_ID, scope: SCOPE,
+    client_id: CLIENT_ID, scope: SCOPE, include_granted_scopes: false,
     callback: r => {
       if (r.error) { st.textContent = 'Giriş yapılamadı: ' + r.error; return; }
+      if (r.scope?.split(' ').some(x => /auth\/drive(\.readonly)?$/.test(x))) {
+        st.textContent = 'Normal giriş için yalnızca uygulama dosyaları izni gerekiyor.'; return;
+      }
+      folders = null;
       accessToken = r.access_token; expiresAt = Date.now() + (Number(r.expires_in) || 3600) * 1000;
       try { localStorage.setItem('cdy-signed', '1'); } catch { /* optional */ }
       loginEl.hidden = true;
@@ -158,6 +162,7 @@ function importPanel() {
   const form = el('div',{});
   const controls = el('section',{},pick,input,info,form);
   listEl.prepend(controls);
+  controls.prepend(syncPanel());
   input.onchange = async () => {
     form.replaceChildren();
     const files = Array.from(input.files);
@@ -389,6 +394,7 @@ if (T) load(); else initGis();
 
 // Private Drive references are supplied by the user in a URL fragment.
 // No API calls, authorization changes or automatic writes to Drive.
+let linkedItems = [];
 function showLinkedStock() {
   const key = 'cdy-linked-v1';
   const panel = el('details', {class:'plat', id:'linkedStock'});
@@ -420,6 +426,7 @@ function showLinkedStock() {
     return button;
   }
   function render() {
+    linkedItems = [];
     const incoming = location.hash.startsWith('#stok=');
     let raw;
     if (incoming) raw = location.hash.slice(6);
@@ -436,11 +443,12 @@ function showLinkedStock() {
       note.textContent = 'Stok bağlantısı eksik veya hatalı. Tam bağlantıyı yeniden aç.';
       return;
     }
+    linkedItems = items;
     summary.textContent += ' · ' + items.length + ' video';
     note.textContent = 'Videoları Drive erişimi olan Google hesabınla aç. Bu liste Onay’dan ayrıdır.';
     const actions = el('div',{class:'row'});
     function forget() {
-      try { localStorage.removeItem(key); panel.remove(); }
+      try { localStorage.removeItem(key); linkedItems = []; panel.remove(); }
       catch { note.textContent = 'Tarayıcı kayıt silmeye izin vermedi.'; }
     }
     const remove = el('button',{class:'ghost', textContent:'Listeyi bu tarayıcıdan kaldır',onclick:forget});
@@ -468,3 +476,106 @@ function showLinkedStock() {
   window.addEventListener('hashchange',render);
 }
 showLinkedStock();
+
+// Use a separate, short-lived read grant. Never use it for ordinary app operations.
+const readScope = 'https://www.googleapis.com/auth/drive.readonly';
+async function syncOnay(readKey, progress) {
+  const appKey = await token();
+  const api = 'https://www.googleapis.com/drive/v3/';
+  async function get(key, path, media=false) {
+    const res = await fetch(api + path, {headers:{Authorization:'Bearer '+key}});
+    if (!res.ok) throw Error('Drive okuma hatası ('+res.status+'). İzinleri kontrol edip yeniden dene.');
+    return media ? res.blob() : res.json();
+  }
+  const account = async key => (await get(key,'about?fields=user(permissionId)')).user?.permissionId;
+  const [a,b] = await Promise.all([account(appKey),account(readKey)]);
+  if (!a || a !== b) throw Error('İki girişte de aynı Google hesabını seç.');
+  const f = await ensureFolders();
+  const folder = 'application/vnd.google-apps.folder';
+  async function search(query,fields) {
+    const results=[];
+    let page='';
+    do {
+      const params=new URLSearchParams({q:"trashed = false and 'me' in owners and "+query,
+        fields:'nextPageToken,files('+fields+')',spaces:'drive',pageSize:'100'});
+      if(page) params.set('pageToken',page);
+      const data=await get(readKey,'files?'+params);
+      results.push(...(data.files||[]));
+      page=data.nextPageToken;
+    } while(page);
+    return results;
+  }
+  const roots=await search("name = 'CrunchDerby' and mimeType = '"+folder+"'",'id');
+  const sources=[];
+  for(const root of roots) {
+    const dirs=await search("'"+root.id+"' in parents and name = 'Onay' and mimeType = '"+folder+"'",'id');
+    for(const dir of dirs) {
+      const videos=await search("'"+dir.id+"' in parents and mimeType = 'video/mp4'",'id,name,size,description,isAppAuthorized');
+      sources.push(...videos.filter(v=>v.isAppAuthorized===false && /\.mp4$/i.test(v.name)));
+    }
+  }
+  let added=0, skipped=0;
+  for(const video of sources) {
+    if (appKey!==await token()) throw Error('Oturum değişti. Yeniden eşitle.');
+    const {id,name}=video;
+    const marker='cdy-import-'+a+'-'+id;
+    let seen=false;
+    try { seen=localStorage.getItem(marker)==='1'; } catch {}
+    if (seen || await drive.exists(name,[f.onay,f.yayin,f.iptal])) { skipped++; continue; }
+    progress('Onay’a aktarılıyor • '+name);
+    const meta=parseMeta(video.description,name);
+    const linked=linkedItems.find(x=>x.id===id);
+    if (linked) {
+      meta.title=linked.title; meta.description=linked.description; meta.platforms=[linked.platform];
+    } else if (/^(TIKTOK|YOUTUBE)[-_ ]/i.test(name)) {
+      meta.platforms=[/^TIKTOK/i.test(name)?'tiktok':'yt'];
+    }
+    if (!meta.tags.length) meta.tags=tagsOf(meta.description);
+    meta.created ||= new Date().toISOString();
+    const blob=await get(readKey,'files/'+encodeURIComponent(id)+'?alt=media',true);
+    if (blob.size!==Number(video.size) || await blob.slice(4,8).text()!=='ftyp') throw Error('Eksik veya geçersiz video • '+name);
+    if (appKey!==await token()) throw Error('Oturum değişti. Yeniden eşitle.');
+    await drive.upload(blob,name,meta,f.onay);
+    try { localStorage.setItem(marker,'1'); } catch {}
+    added++;
+  }
+  return added+' video aktarıldı. '+skipped+' mevcut video atlandı.';
+}
+
+function syncPanel() {
+  const msg=el('p',{class:'msg',role:'status',style:'margin:8px 0 16px'});
+  const button=el('button',{textContent:'Drive’dan eşitle',type:'button'});
+  const box=el('section',{},button,el('p',{class:'msg',textContent:
+    'Google tüm Drive için okuma izni ister. Yalnızca sana ait CrunchDerby/Onay klasörlerindeki yeni MP4’ler uygulamaya kopyalanır. Kaynak dosyalar korunur.'}),msg);
+  button.onclick=()=>{
+    if(importing) return;
+    if(!window.google?.accounts?.oauth2){msg.textContent='Google bağlantısı hazır değil.';return;}
+    importing=true;
+    const buttons=[...listEl.querySelectorAll('button:not(:disabled)'),$('t-onay'),$('t-yayin')];
+    buttons.forEach(b=>b.disabled=true);
+    function finish(text) {
+      importing=false;
+      buttons.forEach(b=>b.disabled=false);
+      if(msg.isConnected) msg.textContent=text;
+      else st.textContent=text;
+    }
+    msg.textContent='Aynı Google hesabını seç ve okuma iznini onayla.';
+    try {
+      google.accounts.oauth2.initTokenClient({
+        client_id:CLIENT_ID,scope:readScope,include_granted_scopes:false,
+        error_callback:()=>finish('Google penceresi kapandı veya engellendi. Tarayıcıda yeniden dene.'),
+        callback:async r=>{
+          if(r.error || !r.access_token || !r.scope?.split(' ').includes(readScope)) {
+            finish('Drive okuma izni verilmedi. Video ekle seçeneğini kullanabilirsin.');return;
+          }
+          try {
+            const result=await syncOnay(r.access_token,text=>{msg.textContent=text;});
+            await load();
+            finish(result);
+          } catch(err) { finish('Eşitleme durdu. '+err.message); }
+        }
+      }).requestAccessToken({prompt:''});
+    } catch {finish('Google izni başlatılamadı. Tarayıcıdan yeniden dene.');}
+  };
+  return box;
+}
