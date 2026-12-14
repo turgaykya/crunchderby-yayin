@@ -115,6 +115,98 @@ function renderList() {
     el('span', {}, el('b', { textContent: ep.meta.title }), el('small', { textContent: fmt(ep.createdTime) })),
     el('span', { class: 'badges' }, ...ep.meta.platforms.map(k => badge(ep.props[k] === '1', k === 'yt' ? 'YT' : 'TT')))))
     : [el('p', { class: 'empty', textContent: tab === 'onay' ? 'Yeni bölüm üretilince burada görünür.' : 'Henüz yok.' })]));
+  if (tab === 'onay') importPanel();
+}
+
+// Local import keeps the existing per-file Google permission.
+let importing = false;
+async function readLocalVideos(files) {
+  const items = [];
+  for (const file of files) {
+    if (/\.mp4$/i.test(file.name)) {
+      const platform = /^TIKTOK[-_ ]/i.test(file.name) ? 'tiktok' : /^YOUTUBE[-_ ]/i.test(file.name) ? 'yt' : '';
+      items.push({file, name:file.name, title:file.name.slice(0,-4), description:'', platform});
+    } else if (/\.cdy$/i.test(file.name)) {
+      const header = await file.slice(0,8).arrayBuffer();
+      const length = new DataView(header).getUint32(4);
+      if (new DataView(header).getUint32(0) !== 0x43445931 || length > 65536) throw Error('Geçersiz paket.');
+      const entries = JSON.parse(await file.slice(8,8+length).text());
+      if (!Array.isArray(entries) || !entries.length || entries.length > 10) throw Error('Geçersiz liste.');
+      let offset = 8+length;
+      for (const {name,title,description,platform,size,sha256} of entries) {
+        if (!Number.isSafeInteger(size) || size < 12 || offset+size > file.size || !['yt','tiktok'].includes(platform)
+            || typeof title !== 'string' || typeof description !== 'string') throw Error('Geçersiz video bilgileri.');
+        const part = file.slice(offset,offset+size,'video/mp4');
+        const digest = await crypto.subtle.digest('SHA-256', await part.arrayBuffer());
+        if (Array.from(new Uint8Array(digest), b=>b.toString(16).padStart(2,'0')).join('') !== sha256) throw Error('Paket hasarlı. Tekrar indir.');
+        items.push({file:part,name,title,description,platform});
+        offset += size;
+      }
+      if (offset !== file.size) throw Error('Paket boyutu hatalı.');
+    } else throw Error('MP4 veya CDY dosyası seç.');
+  }
+  for (const item of items) {
+    if (typeof item.name !== 'string' || !/^[^/\\\x00-\x1f]+\.mp4$/i.test(item.name) ||
+        await item.file.slice(4,8).text() !== 'ftyp') throw Error('Geçersiz MP4 dosyası.');
+  }
+  return items;
+}
+function importPanel() {
+  const input = el('input',{type:'file',multiple:true,hidden:true});
+  const pick = el('button',{type:'button',textContent:'Video ekle',onclick:()=>input.click()});
+  const info = el('p',{textContent:'Telefondan MP4 veya CrunchDerby paketi (.cdy) seç.'});
+  const form = el('div',{});
+  const controls = el('section',{},pick,input,info,form);
+  listEl.prepend(controls);
+  input.onchange = async () => {
+    form.replaceChildren();
+    const files = Array.from(input.files);
+    input.value = '';
+    if (!files.length) return;
+    pick.disabled = true;
+    info.textContent = 'Dosyalar kontrol ediliyor…';
+    try {
+      const items = await readLocalVideos(files);
+      for (const item of items) {
+        const platform = el('select',{},el('option',{value:'',textContent:'Platform seç'}),el('option',{value:'tiktok',textContent:'TikTok'}),el('option',{value:'yt',textContent:'YouTube'}));
+        platform.value = item.platform;
+        platform.style.cssText = 'font:inherit;min-height:44px;margin:8px 0';
+        item.select = platform;
+        form.append(el('div',{},el('strong',{textContent:item.title}),el('br',{}),platform,el('p',{textContent:item.description})));
+      }
+      info.textContent = 'Onay klasörüne kopyalanacak. Sosyal medyada paylaşılmaz.';
+      const send = el('button',{type:'button',textContent:'Onay’a aktar'});
+      form.append(send);
+      send.onclick = async () => {
+        if (importing) return;
+        if (items.some(i=>!i.select.value)) { info.textContent='Her video için platform seç.'; return; }
+        importing = true;
+        const buttons = [pick,send,$('t-onay'),$('t-yayin'),...items.map(i=>i.select),...listEl.querySelectorAll('button.item')];
+        buttons.forEach(b=>b.disabled=true);
+        let added=0, skipped=0;
+        try {
+          const f=await ensureFolders();
+          for (const item of items) {
+            info.textContent = 'Kontrol ediliyor • '+item.name;
+            if (await drive.exists(item.name,[f.onay,f.yayin,f.iptal])) { skipped++; continue; }
+            info.textContent = 'Yükleniyor • '+item.name;
+            const meta={title:item.title,description:item.description,tags:tagsOf(item.description),created:new Date().toISOString(),platforms:[item.select.value]};
+            await drive.upload(item.file,item.name,meta,f.onay);
+            added++;
+          }
+          await load();
+          if (!controls.isConnected) st.textContent = added+' video aktarıldı. '+skipped+' mevcut dosya atlandı.';
+        } catch (err) {
+          info.textContent = added+' video aktarıldı. '+err.message+' Yeniden deneyebilirsin.';
+          if (err.status===401) showLogin('Oturumu yenile.');
+        } finally {
+          importing=false;
+          buttons.forEach(b=>b.disabled=false);
+        }
+      };
+    } catch (err) { info.textContent = err.message; }
+    finally { pick.disabled=false; }
+  };
 }
 
 function setTab(t) {
@@ -293,3 +385,4 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 
 if (T) load(); else initGis();
+
