@@ -386,3 +386,85 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.se
 
 if (T) load(); else initGis();
 
+
+// Private Drive references are supplied by the user in a URL fragment.
+// No API calls, authorization changes or automatic writes to Drive.
+function showLinkedStock() {
+  const key = 'cdy-linked-v1';
+  const panel = el('details', {class:'plat', id:'linkedStock'});
+  const summary = el('summary', {style:'cursor:pointer;font-weight:600;padding:6px 0'});
+  const note = el('p', {class:'msg', role:'status'});
+  function parse(raw) {
+    if (!raw || raw.length > 32000) throw Error();
+    const links = new URLSearchParams(raw).getAll('v');
+    if (!links.length || links.length > 20) throw Error();
+    return links.map(line => {
+      const [platform,id,title,description,...extra] = line.split('|');
+      if (!['yt','tiktok'].includes(platform) || !/^[A-Za-z0-9_-]{15,100}$/.test(id)
+        || !title?.trim() || !description?.trim() || extra.length) throw Error();
+      return {platform,id,title,description};
+    });
+  }
+  function copyButton(label, value) {
+    const button = el('button', {class:'ghost', textContent:label, onclick:async () => {
+      try {
+        await navigator.clipboard.writeText(value);
+        button.textContent = 'Kopyalandı';
+        setTimeout(() => { button.textContent = label; }, 1800);
+      } catch {
+        const field = el('textarea', {readOnly:true,value,'aria-label':label});
+        button.replaceWith(field);
+        field.select();
+      }
+    }});
+    return button;
+  }
+  function render() {
+    const incoming = location.hash.startsWith('#stok=');
+    let raw;
+    if (incoming) raw = location.hash.slice(6);
+    else {
+      try { raw = localStorage.getItem(key); } catch {}
+      if (!raw) { panel.remove(); return; }
+    }
+    $('login').before(panel);
+    panel.open = incoming;
+    panel.replaceChildren(summary,note);
+    summary.textContent = 'Drive stoğu';
+    let items;
+    try { items = parse(raw); } catch {
+      note.textContent = 'Stok bağlantısı eksik veya hatalı. Tam bağlantıyı yeniden aç.';
+      return;
+    }
+    summary.textContent += ' · ' + items.length + ' video';
+    note.textContent = 'Videoları Drive erişimi olan Google hesabınla aç. Bu liste Onay’dan ayrıdır.';
+    const actions = el('div',{class:'row'});
+    function forget() {
+      try { localStorage.removeItem(key); panel.remove(); }
+      catch { note.textContent = 'Tarayıcı kayıt silmeye izin vermedi.'; }
+    }
+    const remove = el('button',{class:'ghost', textContent:'Listeyi bu tarayıcıdan kaldır',onclick:forget});
+    const save = el('button',{class:'ghost',textContent:'Bu tarayıcıda hatırla',onclick:() => {
+      try {
+        localStorage.setItem(key,raw);
+        history.replaceState(null,'',location.pathname+location.search);
+        actions.replaceChildren(remove);
+      } catch { note.textContent = 'Kaydedilemedi. Liste için aynı bağlantıyı tekrar aç.'; }
+    }});
+    actions.append(incoming ? save : remove);
+    panel.append(actions);
+    for (const item of items) {
+      const card = el('article',{style:'border-top:1px solid var(--line);padding:12px 0;margin-top:12px'},
+        badge(false,PLAT[item.platform].name),
+        el('h3',{textContent:item.title,style:'margin:8px 0;overflow-wrap:anywhere'}),
+        el('p',{class:'msg',textContent:item.description,style:'white-space:pre-wrap;overflow-wrap:anywhere;margin-bottom:12px'}),
+        el('div',{class:'row'},
+          el('a',{class:'btn',href:'https://drive.google.com/file/d/'+item.id+'/view',target:'_blank',rel:'noopener noreferrer',textContent:'Drive’da aç'}),
+          copyButton('Başlığı kopyala',item.title),copyButton('Açıklamayı kopyala',item.description)));
+      panel.append(card);
+    }
+  }
+  render();
+  window.addEventListener('hashchange',render);
+}
+showLinkedStock();
